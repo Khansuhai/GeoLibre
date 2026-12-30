@@ -310,7 +310,21 @@ function refusedRequest(error: unknown): boolean {
   return error instanceof StacHttpError && REFUSED_STATUSES.has(error.status);
 }
 
-async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike): Promise<T> {
+/**
+ * Fetches a STAC document along with the address it came from.
+ *
+ * @param url - The address to ask.
+ * @param init - The request options.
+ * @param fetcher - The fetch implementation.
+ * @returns The parsed body, and the address that relative links in it resolve against: the one
+ *   that answered when the server redirected, the requested one otherwise.
+ * @throws {StacHttpError} When the server answers with an error status.
+ */
+async function fetchJsonWithUrl(
+  url: string,
+  init: RequestInit,
+  fetcher: FetchLike,
+): Promise<{ body: unknown; url: string }> {
   const response = await fetcher(browserCatalogHref(url), {
     ...init,
     headers: { Accept: "application/geo+json, application/json", ...init.headers },
@@ -318,7 +332,12 @@ async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike):
   if (!response.ok) {
     throw new StacHttpError(response.status, `${response.status} ${response.statusText}`.trim());
   }
-  return response.json();
+  const answeredBy = response.redirected && response.url ? response.url : url;
+  return { body: await response.json(), url: answeredBy };
+}
+
+async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike): Promise<T> {
+  return (await fetchJsonWithUrl(url, init, fetcher)).body as T;
 }
 
 export async function loadStacIndex(
@@ -849,7 +868,7 @@ export async function searchStacApi(
   /** Asks for one page with the given body, merged with the body a next link carries. */
   const send = async (payload: Record<string, unknown>): Promise<StacSearchResult> => {
     const requestBody = page?.body ? { ...payload, ...page.body } : payload;
-    const raw = await fetchJson(
+    const response = await fetchJsonWithUrl(
       href,
       {
         signal: options.signal,
@@ -860,7 +879,7 @@ export async function searchStacApi(
       },
       fetcher,
     );
-    const result = parseItems(raw, href);
+    const result = parseItems(response.body, response.url);
     if (!page) options.onRequest?.(payload);
     // The next link is followed the way this page was asked for.
     if (result.next && method === "POST") result.next.request = payload;
@@ -912,16 +931,19 @@ export async function searchStacApi(
       }
       return `${href}${href.includes("?") ? "&" : "?"}${params}`;
     };
+    const get = async (sorted: boolean): Promise<StacSearchResult> => {
+      const init = { signal: options.signal };
+      const response = await fetchJsonWithUrl(getUrl(sorted), init, fetcher);
+      return parseItems(response.body, response.url);
+    };
     try {
-      const url = getUrl(true);
-      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = await get(true);
       options.onGetFallback?.();
       return result;
     } catch (getError) {
       // An endpoint that refuses the sort is asked again without it; the caller sorts the results.
       if (!options.sortby || options.signal?.aborted || !refusedRequest(getError)) throw getError;
-      const url = getUrl(false);
-      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = await get(false);
       options.onGetFallback?.();
       return result;
     }

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import {
   browserAssetHref,
@@ -3051,4 +3053,62 @@ test("the Iceberg extension fallback reads the path, not the query", () => {
     null,
   );
   assert.equal(assetDisplayFormat({ href: "https://example.com/plain.json" }), null);
+});
+
+test("searchStacApi resolves relative links against the address a redirect led to", async () => {
+  const requests: string[] = [];
+  let refusePost = false;
+  const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url}`);
+    if (refusePost && request.method === "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    const { pathname, search } = new URL(request.url ?? "", "http://localhost");
+    if (pathname === "/stac/search") {
+      response.writeHead(307, { Location: `/v2/stac/search${search}` }).end();
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/geo+json" });
+    response.end(
+      JSON.stringify({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "scene",
+            geometry: null,
+            properties: {},
+            assets: { data: { href: "./d.tif" } },
+          },
+        ],
+        links: [{ rel: "next", href: "./search?page=2" }],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const connection = {
+      url: `${origin}/stac`,
+      title: "Moved",
+      isApi: true,
+      searchUrl: `${origin}/stac/search`,
+      collections: [],
+      children: [],
+      root: {},
+    };
+    // The search is posted, or sent as GET to a server that refuses POST.
+    for (const refused of [false, true]) {
+      refusePost = refused;
+      const first = await searchStacApi(connection, { limit: 1 });
+      assert.equal(first.items[0].assets.data.href, `${origin}/v2/stac/d.tif`);
+      assert.equal(first.next?.href, `${origin}/v2/stac/search?page=2`);
+      await searchStacApi(connection, { limit: 1, next: first.next });
+      assert.equal(requests.at(-1), "GET /v2/stac/search?page=2");
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
