@@ -1457,6 +1457,50 @@ describe("PluginManager panel auto-expand on restore", () => {
     assert.equal(collapsed, true, "a restored native right panel must remain collapsed");
   });
 
+  it("lets a restored plugin open its right panel from its own button later", async () => {
+    const host = {
+      registerRightPanel,
+      openRightPanel,
+      collapseRightPanel,
+    } as unknown as GeoLibreAppAPI;
+    for (const mount of ["sync", "async"]) {
+      __resetRightPanelRegistryForTests();
+      const manager = new PluginManager();
+      let clickButton = (): void => assert.fail("the plugin did not mount");
+      const open = (api: GeoLibreAppAPI): void => {
+        api.registerRightPanel?.({ id: "grid-panel", title: "Grid", render: () => {} });
+        api.openRightPanel?.("grid-panel");
+        clickButton = () => void api.openRightPanel?.("grid-panel");
+      };
+      manager.register(
+        testPlugin({
+          id: "grid",
+          activate: (api) => {
+            if (mount === "sync") return open(api);
+            return flushTimers().then(() => open(api));
+          },
+        }),
+      );
+      manager.restoreProjectState(
+        {
+          manifestUrls: [],
+          activePluginIds: ["grid"],
+          mapControlPositions: {},
+          settings: {},
+        },
+        host,
+      );
+      await flushTimers();
+      await flushTimers();
+      const restored = getRightPanelSnapshot();
+      assert.deepEqual([restored.activeId, restored.collapsed], ["grid-panel", true], mount);
+
+      clickButton();
+      assert.equal(getRightPanelSnapshot().collapsed, false, mount);
+    }
+    __resetRightPanelRegistryForTests();
+  });
+
   it("deactivates an opted-in plugin when its native panel closes", async () => {
     const manager = new PluginManager();
     let registeredPanel = null as RightPanel | null;

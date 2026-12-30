@@ -1325,9 +1325,12 @@ export class PluginManager {
         setTimeout(() => collapsible.collapse?.(), 0);
       }, 0);
     };
-    const collapseRestoredRightPanel = (panelId: string): void => {
-      app.collapseRightPanel?.(panelId);
-    };
+    // A plugin keeps its scoped app, and may open its panel from its own button
+    // later (#4424). Only what it opens while it is being restored is collapsed:
+    // during this call, or until its activation has settled if that is async.
+    let restoring = true;
+    const mounting = new Set<string>();
+    const isRestoring = (id: string): boolean => restoring || mounting.has(id);
     // The panel of a plugin the user just chose stays open: a restored one waits
     // in the rail instead of taking its place.
     const chosenPanelIsOpen = (): boolean => {
@@ -1347,8 +1350,10 @@ export class PluginManager {
             {
               assistantTools,
               onControlAdded: collapseRestoredPanel,
-              onRightPanelOpened: collapseRestoredRightPanel,
-              keepRightPanelInRail: chosenPanelIsOpen,
+              onRightPanelOpened: (panelId) => {
+                if (isRestoring(id)) app.collapseRightPanel?.(panelId);
+              },
+              keepRightPanelInRail: () => isRestoring(id) && chosenPanelIsOpen(),
             },
             restorePass,
           );
@@ -1481,8 +1486,14 @@ export class PluginManager {
       // would, so an async mount that later fails (e.g. a stale chunk after a
       // redeploy) must roll back here too, not just from activate().
       const result = this.watchAsyncActivation(id, activated, app, generation);
-      if (result) this.trackActivationResult(id, result);
+      if (result) {
+        this.trackActivationResult(id, result);
+        mounting.add(id);
+        const settled = () => mounting.delete(id);
+        result.then(settled, settled);
+      }
     }
+    restoring = false;
 
     if (changed) this.notify();
   }

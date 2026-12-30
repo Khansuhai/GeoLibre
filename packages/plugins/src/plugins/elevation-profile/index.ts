@@ -188,7 +188,7 @@ export const maplibreElevationProfilePlugin: GeoLibrePlugin = {
 
   // The panel's `collapsed` flag round-trips through getProjectState, so the
   // saved project decides whether the dock opens or sits on its rail. Without
-  // this exemption the host's restore-time sweep (`collapseRestoredRightPanel`
+  // this exemption the host's restore-time sweep (`onRightPanelOpened`
   // in plugin-manager.ts) collapses the dock on every project load, and since
   // the dock's onCollapse mirrors into the control, the next save would write
   // `collapsed: true` back and the user's preference would be lost for good.
